@@ -34,19 +34,27 @@ unknown — client-side input injection on Hyprland — is proven early.
 - Gate: server starts on this box (already proven in research), restarts cleanly
 
 ## P4 — RISK SPIKE: client injection on Hyprland ⚠️
-- Build `omarchy-share-portal-backend`:
+Reference implementations exist (see docs/REFERENCES.md): hyprwm PR #308
+(draft) and gac3k/xdg-desktop-portal-hypr-remote (complete, unlicensed,
+reference-only). Ours is an original implementation of the same interface.
+- Build `omarchy-share-portal-backend` (Rust; `reis` pure-Rust libei/libeis
+  or libeis FFI fallback + `wayland-client`/`wayland-protocols-wlr`):
   - `~/.local/share/xdg-desktop-portal/portals/omarchy-share.portal` +
     session-bus service `org.freedesktop.impl.portal.desktop.omarchy-share`
-  - implement `org.freedesktop.impl.portal.RemoteDesktop`
-    (CreateSession/Start/SelectDevices + devices-change signals)
-  - EIS server (libeis) per session → bridge to
+  - implement `org.freedesktop.impl.portal.RemoteDesktop` (CreateSession /
+    SelectDevices / Start / ConnectToEIS + devices-change signals)
+  - EIS server per session → bridge to
     `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1`
+  - in-process EIS test client (reis/liboeffis) to validate the bridge
+    before touching deskflow
 - **Gate (go/no-go)**: `deskflow-core client` against a local server
   initializes its injection session (no more “no such interface”), and a
-  synthesized barrier crossing moves the real cursor (`hyprctl cursorpos`)
+  synthesized barrier crossing moves the real cursor (`hyprctl cursorpos`).
+  Modifier keys (CTRL/SHIFT/ALT/SUPER, lan-mouse wlroots-receiving caveat)
+  and absolute-coordinate/output mapping explicitly in the test matrix.
 - Fallback if portal plumbing proves unstable: patch deskflow-client
   (same EIS→virtual-bridge logic, in-process; GPL, maintain as AUR-style
-  package with patch). Document decision in RESEARCH.md changelog.
+  package with patch). Document decision at spike start/end.
 
 ## P5 — Client mode + topology + clipboard
 - client role E2E: discover server cards, connect, keyboard/mouse flow over
@@ -81,6 +89,8 @@ P6 reconnect (§11), P6 doctor (§12), P2 revoke (§13), all LAN-only (§14).
 | Risk | Mitigation |
 |---|---|
 | Portal backend EIS↔wlr bridging flaky (P4) | Spike first; loopback `hyprctl cursorpos` oracle; fallback = client patch |
+| Modifier keys (CTRL/SHIFT/ALT/SUPER) not applied on Hyprland receiving (known wlroots-side caveat, lan-mouse README) | P4 test matrix includes modifiers via focused test client; if broken, evaluate EIS keymap/modifier path or Hyprland-specific handling |
+| Absolute pointer / output mapping across monitors (libei region↔wl_output gap) | MVP maps client screen → primary output logical coords; `hyprctl monitors` geometry used |
 | Deskflow wayland quirks (cursor warp, libeis crash bugs #9423/#9499 upstream) | Pin tested version 1.26.0-2; confinement: restart-on-crash; document |
 | wl-paste watch unavailable | Polling fallback; `wl-clip-persist` optional |
 | ufw blocks LAN by default | doctor + scoped `allow-lan` helper; docs |
