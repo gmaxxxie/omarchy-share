@@ -1,0 +1,26 @@
+[package]
+name = "omarchy-share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "omarchy_share"
+
+[[bin]]
+name = "omarchy-share"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

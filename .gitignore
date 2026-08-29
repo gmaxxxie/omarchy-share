@@ -1,7 +1,6 @@
 # generated build artifacts
 target/
 **/*.rs.bk
-Cargo.lock
 build/
 
 # runtime / local state

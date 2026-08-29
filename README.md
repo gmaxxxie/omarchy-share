@@ -18,13 +18,32 @@ computers on the same local network — a software KVM, powered by
 - **Doctor** command for diagnosis, clean Hyprland session integration via a
   user systemd unit, zero root, zero cloud, zero Tailscale.
 
-## Roadmap
-
 | Phase | State |
 |---|---|
-| 1 Research | ✅ [docs/RESEARCH.md](docs/RESEARCH.md) |
+| 1 Research | ✅ [docs/RESEARCH.md](docs/RESEARCH.md) + [docs/REFERENCES.md](docs/REFERENCES.md) |
 | 2 Architecture | ✅ [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| 3–7 Implementation, hardening, UI, docs | ⬜ [docs/PLAN.md](docs/PLAN.md) |
+| 3 Spine (P0–P1) | ✅ config/daemon/CLI/systemd + real deskflow server orchestration |
+| 4 Discovery + pairing + control channel (P2) | ⬜ |
+| 5 Deskflow adapter server mode (P3) | ⬜ (P1 covers the server-start path) |
+| 6 Client injection spike (P4) | ⬜ risk gate |
+| 7 Client mode + topology + clipboard (P5) | ⬜ |
+| 8 Hardening + doctor polish (P6) | ⬜ |
+| 9 UI (GTK4) + packaging + docs (P7) | ⬜ |
+
+## Build & status
+
+```bash
+cargo build
+cargo test    # 17 unit tests
+# smoke: OMARCHY_SHARE_DESKFLOW_BIN=/path/to/deskflow-core-parent omarchy-share set-role server && start
+```
+
+## Docs
+
+- [Research](docs/RESEARCH.md) — feasibility evidence
+- [Architecture](docs/ARCHITECTURE.md) — components/state/security/flow
+- [Similar solutions](docs/REFERENCES.md) — borrow analysis
+- [Plan](docs/PLAN.md) — phased roadmap with the P4 risk spike
 
 ## License
 

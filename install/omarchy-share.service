@@ -1,0 +1,18 @@
+[Unit]
+Description=Omarchy Share daemon (LAN keyboard/mouse sharing)
+Documentation=https://github.com/omarchy-share/omarchy-share
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/omarchy-shared
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=15
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=graphical-session.target

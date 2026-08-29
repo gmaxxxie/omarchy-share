@@ -8,15 +8,21 @@ unknown — client-side input injection on Hyprland — is proven early.
 - [x] git repo, branch `feature/omarchy-share`
 - [x] docs/RESEARCH.md (feasibility + evidence)
 - [x] docs/ARCHITECTURE.md
-- [ ] .gitignore, README skeleton
-- [ ] Rust workspace layout (`crates/daemon`, `crates/cli`, `crates/portal-backend`, `crates/deskflow`), `cargo test` green
+- [x] docs/REFERENCES.md (similar-solutions borrow analysis)
+- [x] .gitignore, README skeleton
+- [x] Rust workspace layout (`crates/omarchy-share` lib+CLI, `crates/omarchy-shared` daemon), `cargo test` green (17 tests)
 
-## P1 — Spine: config + daemon + CLI + systemd
-- config.toml load/save/validate (TOML, typed structs) + unit tests
-- daemon skeleton with unix-socket JSON-RPC; single-instance guard
-- `omarchy-share status|start|stop|restart|devices|pair|doctor|logs` wired to RPC
-- `omarchy-share.service` unit (graphical-session.target), install script
-- Gate: `omarchy-share doctor` shows all environment checks green on this box
+## P1 — Spine: config + daemon + CLI + systemd ✅
+- [x] config.toml load/save/validate (typed, TOML, atomic 0600 writes) + unit tests
+- [x] daemon with unix-socket JSON-RPC, single-instance guard, pid file
+- [x] `omarchy-share status|start|stop|restart|doctor|set-role|set-clipboard|devices|firewall|logs` wired to RPC
+- [x] `omarchy-share.service` unit (graphical-session.target) + install/uninstall scripts
+- [x] Deskflow adapter: binary detection, version, settings+layout generation
+      (verified: `externalConfig=true` + `externalConfigFile` is what Deskflow honors)
+- [x] Engine supervision with backoff restart; verified end-to-end on this box:
+      set-role server → daemon auto-starts → deskflow-core server runs on Hyprland
+- [x] `doctor` runs green (portal InputCapture check, avahi, ufw, LAN, ports)
+- [ ] GUI (GTK4) — scheduled P7
 
 ## P2 — Discovery + pairing + control channel
 - Avahi announce/browse (strict parsing, TXT schema), unit tests for parsing
