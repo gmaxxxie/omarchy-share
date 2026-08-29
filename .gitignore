@@ -1,0 +1,18 @@
+# generated build artifacts
+target/
+**/*.rs.bk
+Cargo.lock
+build/
+
+# runtime / local state
+*.log
+*.pid
+.direnv/
+
+# editor
+.idea/
+.vscode/
+*.swp
+
+# generated deskflow runtime files (never committed)
+deskflow/

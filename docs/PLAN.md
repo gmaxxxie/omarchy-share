@@ -1,0 +1,92 @@
+# Omarchy Share — Implementation Plan (Phase 3+)
+
+Follows the spec's phases. Every phase ends with a verifiable gate. The risk
+spike (P4) intentionally comes before the full client UI so that the one
+unknown — client-side input injection on Hyprland — is proven early.
+
+## P0 — Repo & scaffolding
+- [x] git repo, branch `feature/omarchy-share`
+- [x] docs/RESEARCH.md (feasibility + evidence)
+- [x] docs/ARCHITECTURE.md
+- [ ] .gitignore, README skeleton
+- [ ] Rust workspace layout (`crates/daemon`, `crates/cli`, `crates/portal-backend`, `crates/deskflow`), `cargo test` green
+
+## P1 — Spine: config + daemon + CLI + systemd
+- config.toml load/save/validate (TOML, typed structs) + unit tests
+- daemon skeleton with unix-socket JSON-RPC; single-instance guard
+- `omarchy-share status|start|stop|restart|devices|pair|doctor|logs` wired to RPC
+- `omarchy-share.service` unit (graphical-session.target), install script
+- Gate: `omarchy-share doctor` shows all environment checks green on this box
+
+## P2 — Discovery + pairing + control channel
+- Avahi announce/browse (strict parsing, TXT schema), unit tests for parsing
+- TLS control channel (24881) with certs; pairing state machine
+  (request → Allow/Reject via notify → fingerprint exchange → trust store)
+- pairing unit tests (state transitions, revoke, auto-reject unknown)
+- Gate: two processes on this machine pair over loopback; `devices` shows trust
+
+## P3 — Deskflow adapter, server mode first
+- `DeskflowManager` trait + server implementation:
+  settings INI + layout generation (topology), spawn `deskflow-core server -s`,
+  supervision/backoff, journald logs (never input content)
+- server role end-to-end: physical machine A shares its keyboard;
+  local test: client connects (see P4) and `hyprctl cursorpos` moves
+- Gate: server starts on this box (already proven in research), restarts cleanly
+
+## P4 — RISK SPIKE: client injection on Hyprland ⚠️
+- Build `omarchy-share-portal-backend`:
+  - `~/.local/share/xdg-desktop-portal/portals/omarchy-share.portal` +
+    session-bus service `org.freedesktop.impl.portal.desktop.omarchy-share`
+  - implement `org.freedesktop.impl.portal.RemoteDesktop`
+    (CreateSession/Start/SelectDevices + devices-change signals)
+  - EIS server (libeis) per session → bridge to
+    `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1`
+- **Gate (go/no-go)**: `deskflow-core client` against a local server
+  initializes its injection session (no more “no such interface”), and a
+  synthesized barrier crossing moves the real cursor (`hyprctl cursorpos`)
+- Fallback if portal plumbing proves unstable: patch deskflow-client
+  (same EIS→virtual-bridge logic, in-process; GPL, maintain as AUR-style
+  package with patch). Document decision in RESEARCH.md changelog.
+
+## P5 — Client mode + topology + clipboard
+- client role E2E: discover server cards, connect, keyboard/mouse flow over
+  the barrier (local loopback + real key injection validation)
+- topolog UI (N/E/S/W per device) → layout regeneration with backup
+- clipboard sync (wl-copy/wl-paste, watch + push over control channel),
+  A→B and B→A text incl. Unicode/Chinese/multiline tests
+- Gate: spec §12/§18 clipboard + injection checks pass locally (loopback)
+
+## P6 — Hardening + doctor
+- recovery paths (§10 of ARCHITECTURE): crash, network change, suspend/resume
+  (logind PrepareForSleep), Hyprland restart, duplicate prevention
+- `doctor` full checklist + `--json`; ufw rules (doc + optional `--allow-lan`)
+- config validation strictness, TLS fingerprint seeding into deskflow DBs
+- Gate: chaos script (kill deskflow, suspend sim, IP change) auto-recovers
+
+## P7 — UI (GTK4) + packaging + docs
+- role selection, status screen, device cards + manage/revoke, screen layout,
+  clipboard toggle, doctor view (spec screens §4/§6/§7/§8)
+- install.sh (link desktop file, systemd unit enable, `omarchy plugin validate`
+  NOT applicable — app, not bar plugin), uninstall.sh
+- README.md, docs/INSTALL.md, docs/TROUBLESHOOTING.md, docs/SECURITY.md
+- final 2-machine manual acceptance (spec §18): uses machine B on this LAN
+  (192.168.1.x; identify the second Omarchy box during testing)
+
+## DoD mapping
+Spec §24 items 1–14 map to: P7 install (§1-2), P2 discovery (§4), P2 pairing
+(§5), P3/P4 mouse+kbd (§6-8), P5 clipboard (§9), P7 reboot persistence (§10),
+P6 reconnect (§11), P6 doctor (§12), P2 revoke (§13), all LAN-only (§14).
+
+## Risks
+| Risk | Mitigation |
+|---|---|
+| Portal backend EIS↔wlr bridging flaky (P4) | Spike first; loopback `hyprctl cursorpos` oracle; fallback = client patch |
+| Deskflow wayland quirks (cursor warp, libeis crash bugs #9423/#9499 upstream) | Pin tested version 1.26.0-2; confinement: restart-on-crash; document |
+| wl-paste watch unavailable | Polling fallback; `wl-clip-persist` optional |
+| ufw blocks LAN by default | doctor + scoped `allow-lan` helper; docs |
+| No second Omarchy machine available for final acceptance | Loopback integration tests cover injection; identify machine B during testing |
+| Avahi on IPv6-only tailscale0 noise | Filter by interface/IPv4 in discovery; ignore non-LAN entries |
+
+## Effort (rough)
+P1–P3: 1 pass. P4 spike: 1 focused session (highest risk). P5–P7: 2 passes.
+Testing embedded per phase; final 2-machine test needs hardware access.
