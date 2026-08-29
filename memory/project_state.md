@@ -5,7 +5,7 @@
 A software-KVM extension for Omarchy: one keyboard/mouse + bidirectional
 clipboard between Omarchy machines on a LAN, orchestration layer over Deskflow.
 
-### Status: P0–P1 complete (spine); P2 next
+### Status: P0–P2 complete (spine + discovery + pairing); P4 risk spike next
 
 ### Key verified facts (from Phase 1 research, don't re-derive blindly)
 - **Deskflow server on Hyprland WORKS** (empirically, this box); **client on
@@ -30,16 +30,30 @@ generated deskflow files isolated under `.../deskflow/`; control channel
 TCP 24881 (P2); engine 24800; avahi `_omarchy-share._tcp` (P2).
 
 ### Next actions
-1. P2: avahi discovery + TLS control channel + pairing/trust state machine
-2. P4 spike: RemoteDesktop portal backend (the go/no-go gate)
-3. Then P3/P5 client mode, clipboard, topology; P6 hardening; P7 GTK4 UI
+1. **P4 spike: RemoteDesktop portal backend** (the go/no-go gate) —
+   client injection on Hyprland; `reis` (pure-Rust libei/libeis) or libeis FFI,
+   wlr-virtual-pointer + virtual-keyboard against Hyprland
+2. P3/P5: client engine E2E (B currently exits code 5 — deskflow-client
+   cannot inject until the portal backend exists), clipboard, topology UI
+3. P6 hardening; P7 GTK4 UI
 
 ### Gotchas / lessons stored here for reuse
-- `pkill -f omarchy-shared` matches the invoking shell — use the pid file.
+- `pkill -f omarchy-shared` matches the invoking shell — use pid files / exact pids.
 - Deskflow settings INI values are case-sensitive key paths (`[server]` etc.).
 - Engine supervision auto-starts at daemon boot; client start without a
   paired server fails with a clear message (expected until P2/P5).
 - Smoke-test with isolated `XDG_CONFIG_HOME=/tmp/...` and
   `OMARCHY_SHARE_DESKFLOW_BIN=/tmp/deskflow-root/usr/bin`; clean via pid file.
+- **avahi-browse -p output is SEMICOLON-separated** (not tab), and its TXT
+  records arrive as one quoted, space-separated blob: `"ver=1" "role=…"`.
+  `avahi-publish` has NO interface flag in 0.8 (publishes everywhere; browse
+  filters lo/tailscale and prefers IPv4).
+- The daemon's browse thread must actually `spawn_browse` (easy to forget),
+  and child `wait()` must run on a separate watcher thread.
+- Control channel binds the LAN IP (least privilege) with 0.0.0.0 fallback;
+  the pairing client connects with a 300s socket timeout (approval can take
+  a while); idle trusted sessions use a 15s timeout and just drop.
+- Pairing UX is CLI-driven for now (pair list/approve); desktop Allow/Reject
+  notification comes with the P5/P7 UI.
 
 Status: active

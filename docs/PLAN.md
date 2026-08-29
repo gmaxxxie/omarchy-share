@@ -24,12 +24,18 @@ unknown — client-side input injection on Hyprland — is proven early.
 - [x] `doctor` runs green (portal InputCapture check, avahi, ufw, LAN, ports)
 - [ ] GUI (GTK4) — scheduled P7
 
-## P2 — Discovery + pairing + control channel
-- Avahi announce/browse (strict parsing, TXT schema), unit tests for parsing
-- TLS control channel (24881) with certs; pairing state machine
-  (request → Allow/Reject via notify → fingerprint exchange → trust store)
-- pairing unit tests (state transitions, revoke, auto-reject unknown)
-- Gate: two processes on this machine pair over loopback; `devices` shows trust
+## P2 — Discovery + pairing + control channel ✅
+- [x] Avahi announce (avahi-publish child, role-change restart) + browse
+      (avahi-browse -rpt child, semicolon+quoted-TXT parsing, IPv4 prefer, lo/tailscale filter)
+- [x] TLS control channel 24881 (rustls + self-signed identity certs, SHA-256 pin)
+- [x] Pairing state machine (Pending/Trusted/FingerprintMismatch, expiry, approve/reject,
+      persistent trust, revoke via devices remove)
+- [x] IPC: browse_list / pair_list / pair_connect / pair_approve / pair_reject
+- [x] CLI: `browse`, `pair list|connect|approve|reject`
+- [x] **Gate passed (loopback, two daemons)**: discover → connect → pending → approve →
+      trust persisted both sides → trusted reconnect without re-approval;
+      unknown device stays pending (no control); reject leaves it untrusted.
+      Client engine start reports expected "needs paired server" until P4.
 
 ## P3 — Deskflow adapter, server mode first
 - `DeskflowManager` trait + server implementation:

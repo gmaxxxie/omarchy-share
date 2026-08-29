@@ -56,6 +56,13 @@ enum Cmd {
         #[command(subcommand)]
         action: DevicesAction,
     },
+    /// Pair with a discovered server (connect / approve / reject / list)
+    Pair {
+        #[command(subcommand)]
+        action: PairAction,
+    },
+    /// List computers discovered on the LAN
+    Browse,
     /// Firewall helper for LAN-scoped port rules
     Firewall {
         #[command(subcommand)]
@@ -76,6 +83,20 @@ enum DevicesAction {
     /// Remove a trusted device by id
     #[command(name = "remove")]
     Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum PairAction {
+    /// List pending pairing requests and trusted devices
+    List,
+    /// Connect to a discovered server by name (or id) and start pairing
+    Connect {
+        name: String,
+    },
+    /// Approve a pending pairing request (server side)
+    Approve { pair_id: String },
+    /// Reject a pending pairing request (server side)
+    Reject { pair_id: String },
 }
 
 #[derive(Subcommand)]
@@ -127,6 +148,8 @@ fn run(cli: Cli) -> omarchy_share::Result<()> {
         Cmd::SetRole { role } => cmd_set_role(role.into()),
         Cmd::SetClipboard { enabled } => cmd_set_clipboard(enabled),
         Cmd::Devices { action } => cmd_devices(action),
+        Cmd::Pair { action } => cmd_pair(action),
+        Cmd::Browse => cmd_browse(),
         Cmd::Firewall { action } => cmd_firewall(action),
         Cmd::Logs { lines } => cmd_logs(lines),
     }
@@ -306,6 +329,68 @@ fn cmd_set_clipboard(enabled: bool) -> omarchy_share::Result<()> {
         if enabled { "enabled" } else { "disabled" }
     );
     Ok(())
+}
+
+fn cmd_browse() -> omarchy_share::Result<()> {
+    let v = ipc::request("browse_list", json!({}), IPC_TIMEOUT)?;
+    let services = v["services"].as_array().cloned().unwrap_or_default();
+    if services.is_empty() {
+        println!("no Omarchy Share computers discovered on the LAN yet");
+        println!("(is the other machine's daemon running? try again in a few seconds)");
+        return Ok(());
+    }
+    for s in services {
+        let name = s["name"].as_str().unwrap_or("?");
+        let role = s["role"].as_str().unwrap_or("?");
+        let addr = s["addr"].as_str().unwrap_or("—");
+        let id = s["id"].as_str().unwrap_or("");
+        println!("{name}\t{role}\t{addr}\t{id}");
+    }
+    Ok(())
+}
+
+fn cmd_pair(action: PairAction) -> omarchy_share::Result<()> {
+    match action {
+        PairAction::List => {
+            let v = ipc::request("pair_list", json!({}), IPC_TIMEOUT)?;
+            let trusted = v["trusted_count"].as_u64().unwrap_or(0);
+            let pending = v["pending"].as_array().cloned().unwrap_or_default();
+            if pending.is_empty() {
+                println!("no pending pairing requests");
+            } else {
+                println!("pending pairing requests:");
+                for p in &pending {
+                    let pid = p["pair_id"].as_str().unwrap_or("?");
+                    let name = p["device_name"].as_str().unwrap_or("?");
+                    let addr = p["addr"].as_str().unwrap_or("?");
+                    println!("  {pid}\t{name}\t{addr}");
+                }
+                println!("  → approve: omarchy-share pair approve <pair_id>");
+            }
+            println!("trusted devices: {trusted}");
+            Ok(())
+        }
+        PairAction::Connect { name } => {
+            let v = ipc::request("pair_connect", json!({ "name": name }), IPC_TIMEOUT)?;
+            println!(
+                "connecting to {} — if the server has never seen this device, \
+                 it must approve: run 'omarchy-share pair list' + 'pair approve <pair_id>' on the server",
+                name
+            );
+            println!("  ({})", v["addr"].as_str().unwrap_or("?"));
+            Ok(())
+        }
+        PairAction::Approve { pair_id } => {
+            let v = ipc::request("pair_approve", json!({ "pair_id": pair_id }), IPC_TIMEOUT)?;
+            println!("approved: {}", v["device"].as_str().unwrap_or("?"));
+            Ok(())
+        }
+        PairAction::Reject { pair_id } => {
+            ipc::request("pair_reject", json!({ "pair_id": pair_id }), IPC_TIMEOUT)?;
+            println!("rejected {pair_id}");
+            Ok(())
+        }
+    }
 }
 
 fn cmd_devices(action: DevicesAction) -> omarchy_share::Result<()> {

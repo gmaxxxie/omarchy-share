@@ -23,7 +23,7 @@ computers on the same local network — a software KVM, powered by
 | 1 Research | ✅ [docs/RESEARCH.md](docs/RESEARCH.md) + [docs/REFERENCES.md](docs/REFERENCES.md) |
 | 2 Architecture | ✅ [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | 3 Spine (P0–P1) | ✅ config/daemon/CLI/systemd + real deskflow server orchestration |
-| 4 Discovery + pairing + control channel (P2) | ⬜ |
+| 4 Discovery + pairing + control channel (P2) | ✅ avahi + TLS + pairing, gate passed on loopback |
 | 5 Deskflow adapter server mode (P3) | ⬜ (P1 covers the server-start path) |
 | 6 Client injection spike (P4) | ⬜ risk gate |
 | 7 Client mode + topology + clipboard (P5) | ⬜ |
@@ -34,8 +34,11 @@ computers on the same local network — a software KVM, powered by
 
 ```bash
 cargo build
-cargo test    # 17 unit tests
+cargo test    # 33 unit tests
 # smoke: OMARCHY_SHARE_DESKFLOW_BIN=/path/to/deskflow-core-parent omarchy-share set-role server && start
+# pairing (two machines / two isolated XDG dirs):
+#   server: omarchy-share pair list → pair approve <pair_id>
+#   client: omarchy-share browse → pair connect <name>
 ```
 
 ## Docs
