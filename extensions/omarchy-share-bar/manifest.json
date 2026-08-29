@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "io.omarchy.share",
+  "name": "Omarchy Share",
+  "version": "0.1.0",
+  "author": "Omarchy Share contributors",
+  "license": "MIT",
+  "description": "Status bar entry for Omarchy Share (LAN keyboard/mouse sharing). Shows whether the daemon and engine are up, and opens the management app on click.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Omarchy Share",
+    "description": "LAN keyboard/mouse sharing status + launcher",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "pollSeconds": 4
+    },
+    "schema": [
+      {
+        "key": "pollSeconds",
+        "type": "integer",
+        "label": "Status refresh interval (seconds)",
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "defaultValue": 4
+      }
+    ]
+  }
+}

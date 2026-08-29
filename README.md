@@ -27,8 +27,8 @@ computers on the same local network — a software KVM, powered by
 | 5 Deskflow adapter server mode (P3) | ⬜ (P1 covers the server-start path) |
 | 6 Client injection spike (P4) | ✅ portal backend built, gate passed |
 | 7 Client mode + topology + clipboard (P5) | ✅ clipboard both ways + client engine E2E on loopback |
-| 8 Hardening + doctor polish (P6) | ⬜ |
-| 9 UI (GTK4) + packaging + docs (P7) | ⬜ |
+| 8 Hardening + doctor polish (P6) | ✅ seeding, recovery, chaos 6/6 |
+| 9 UI (GTK4) + bar widget + docs (P7) | ✅ initials: GTK app + top-bar 🖮 widget; 2-machine acceptance pending |
 
 ## Build & status
 
