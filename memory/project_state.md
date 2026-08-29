@@ -5,7 +5,7 @@
 A software-KVM extension for Omarchy: one keyboard/mouse + bidirectional
 clipboard between Omarchy machines on a LAN, orchestration layer over Deskflow.
 
-### Status: P0–P6 complete (all phases through hardening); P7 + acceptance next
+### Status: ALL phases (P0–P7) implemented. Remaining: 2-machine physical acceptance
 - chaos.sh 6/6 PASS; seeding mechanism unit+live verified; suspend/network monitors in
 
 ### Key verified facts (from Phase 1 research, don't re-derive blindly)
@@ -30,15 +30,20 @@ Rust workspace: `crates/omarchy-share` (lib + CLI) + `crates/omarchy-shared`
 generated deskflow files isolated under `.../deskflow/`; control channel
 TCP 24881 (P2); engine 24800; avahi `_omarchy-share._tcp` (P2).
 
-### Next actions
-1. P6 hardening: deskflow fingerprint seeding (check_peers=true production),
-   crash/network/suspend recovery, doctor portal checks, Session.Close on
-   the impl interface, ufw --allow-lan polish (CLI already exists)
-2. P7: GTK4 UI (role select/status/devices/layout/clipboard), install.sh
-   full (portal binary + .portal), docs (README/INSTALL/TROUBLESHOOTING/
-   SECURITY), 2-machine acceptance
-3. P5 validated on loopback; the physical barrier-crossing cursor test
-   still needs real hardware
+### Remaining before release
+1. **2-machine physical acceptance** (spec §18 checklist): real barrier
+   crossing -> cursor move (the one hardware-dependent gap), clipboard
+   timing on real hosts, reboot persistence, unpaired-device rejection
+   live, TLS check_peers=true live mutual accept (seeding approval-path
+   verified at unit level + Welcome-path live)
+2. Optional polish: impl-portal `Session.Close`, visual refresh of the bar
+   widget states, packaging (PKGBUILD) if distributing publicly
+
+### Bar widget / GUI notes
+- Plugin id io.omarchy.share (bar-widget), lives in
+  extensions/omarchy-share-bar; app = gui/omarchy-share-gui.py (GTK4/Adwaita).
+  GUI reads OMARCHY_SHARE_SOCK override (handy for testing against isolated
+  daemons).
 
 ### Earlier gotchas (still valid)
 - `pkill -f omarchy-shared` matches the invoking shell itself — use exact pids/pid files.
