@@ -72,13 +72,22 @@ reference-only). Ours is an original implementation of the same interface.
   `EIS_DEVICE_TYPE_PHYSICAL`; single-instance lock is global across
   deskflow-core modes (`--new-instance` to run server+client together).
 
-## P5 — Client mode + topology + clipboard
-- client role E2E: discover server cards, connect, keyboard/mouse flow over
-  the barrier (local loopback + real key injection validation)
-- topolog UI (N/E/S/W per device) → layout regeneration with backup
-- clipboard sync (wl-copy/wl-paste, watch + push over control channel),
-  A→B and B→A text incl. Unicode/Chinese/multiline tests
-- Gate: spec §12/§18 clipboard + injection checks pass locally (loopback)
+## P5 — Client mode + topology + clipboard ✅
+- [x] Portal backend supervised by the daemon on client role (spawn/restart/
+      stop), so deskflow-client boots its injection session automatically
+- [x] Deskflow client cert auto-generation (rcgen → deskflow.pem) when TLS on
+- [x] `--new-instance` on the engine so server+client can coexist
+- [x] Persistent control session (client ↔ server) w/ 500ms tolerant polling
+      (no 15s-drop reconnect churn)
+- [x] Clipboard sync (wl-paste poll + wl-copy apply, ≥600ms, loop prevention
+      via last_applied hashing, 512KB cap): **verified both directions on the
+      box** — A→B "中文 ✅" and B→A applied, applies bounded (no echo loop)
+- [x] Topology CLI (`devices set-topology <id> <dir>`) → config + layout
+      regeneration + engine restart (verified: `left = omarchy-b` in layout)
+- [x] Engine restart on pairing approve (layout gains the new client screen)
+- [ ] GTK4 "screen layout" UI — P7
+- Gate passed on loopback: EIS session + keymap + deskflow client ↔ server
+  TCP established under the daemon; clipboard Unicode/multiline both ways
 
 ## P6 — Hardening + doctor
 - recovery paths (§10 of ARCHITECTURE): crash, network change, suspend/resume

@@ -83,6 +83,9 @@ enum DevicesAction {
     /// Remove a trusted device by id
     #[command(name = "remove")]
     Remove { id: String },
+    /// Set the screen position of a trusted device (server role): left|right|top|bottom
+    #[command(name = "set-topology")]
+    SetTopology { id: String, dir: String },
 }
 
 #[derive(Subcommand)]
@@ -425,6 +428,36 @@ fn cmd_devices(action: DevicesAction) -> omarchy_share::Result<()> {
                 }
             }
             println!("device {id} removed");
+            Ok(())
+        }
+        DevicesAction::SetTopology { id, dir } => {
+            if daemon_reachable() {
+                let v = ipc::request("set_topology", json!({ "id": id, "dir": dir }), IPC_TIMEOUT)?;
+                println!("topology updated: {}", v["device"].as_str().unwrap_or("?"));
+            } else {
+                // local fallback (applies on next engine start)
+                let mut cfg = Config::load_or_create()?;
+                let top = match dir.as_str() {
+                    "left" => omarchy_share::Topology::Left,
+                    "right" => omarchy_share::Topology::Right,
+                    "top" => omarchy_share::Topology::Top,
+                    "bottom" => omarchy_share::Topology::Bottom,
+                    _ => return Err(omarchy_share::Error::Config("dir must be left|right|top|bottom".into())),
+                };
+                let found = cfg
+                    .trusted_devices
+                    .iter_mut()
+                    .find(|d| d.id == id)
+                    .map(|d| {
+                        d.topology = Some(top);
+                    })
+                    .is_some();
+                if !found {
+                    return Err(omarchy_share::Error::NotFound(format!("device {id}")));
+                }
+                cfg.save()?;
+                println!("topology updated (applies on next engine start)");
+            }
             Ok(())
         }
     }

@@ -64,6 +64,38 @@ fn home() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/tmp"))
 }
 
+/// Resolve the runtime dir that actually hosts a Wayland socket (so engine
+/// and portal children always reach the compositor, even when the daemon was
+/// launched with an isolated XDG_RUNTIME_DIR). Falls back to the inherited
+/// value.
+pub fn wayland_runtime() -> String {
+    let uid = unsafe { libc::getuid() };
+    let candidates = [
+        env::var("XDG_RUNTIME_DIR").unwrap_or_default(),
+        format!("/run/user/{uid}"),
+    ];
+    for c in &candidates {
+        if c.is_empty() {
+            continue;
+        }
+        if let Ok(rd) = std::fs::read_dir(c) {
+            let has_wayland = rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("wayland-"));
+            if has_wayland {
+                return c.clone();
+            }
+        }
+    }
+    env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{uid}"))
+}
+
+/// The Wayland display name for children (defaults to wayland-1).
+pub fn wayland_display() -> String {
+    env::var("WAYLAND_DISPLAY")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "wayland-1".into())
+}
+
 /// Create the config dir (and optionally the runtime dir) with safe modes.
 pub fn ensure(include_runtime: bool) -> Result<()> {
     std::fs::create_dir_all(&config_dir())?;

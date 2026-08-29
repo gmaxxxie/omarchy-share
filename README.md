@@ -25,8 +25,8 @@ computers on the same local network — a software KVM, powered by
 | 3 Spine (P0–P1) | ✅ config/daemon/CLI/systemd + real deskflow server orchestration |
 | 4 Discovery + pairing + control channel (P2) | ✅ avahi + TLS + pairing, gate passed on loopback |
 | 5 Deskflow adapter server mode (P3) | ⬜ (P1 covers the server-start path) |
-| 6 Client injection spike (P4) | ⬜ risk gate |
-| 7 Client mode + topology + clipboard (P5) | ⬜ |
+| 6 Client injection spike (P4) | ✅ portal backend built, gate passed |
+| 7 Client mode + topology + clipboard (P5) | ✅ clipboard both ways + client engine E2E on loopback |
 | 8 Hardening + doctor polish (P6) | ⬜ |
 | 9 UI (GTK4) + packaging + docs (P7) | ⬜ |
 

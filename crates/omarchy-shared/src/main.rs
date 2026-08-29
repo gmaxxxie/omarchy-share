@@ -4,6 +4,7 @@
 //! supervision, LAN discovery (announce + browse), the TLS control channel
 //! with the pairing state machine, and serves CLI/GUI over a unix socket.
 
+mod clipboard;
 mod engine;
 
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ use std::time::Duration;
 use serde_json::json;
 use tracing::{debug, error, info, warn};
 
-use omarchy_share::config::{Config, Role, TrustedDevice};
+use omarchy_share::config::{Config, Role, Topology, TrustedDevice};
 use omarchy_share::control::{self, HelloDecision, Message, PairingStore};
 use omarchy_share::discovery::{BrowseLine, BrowseTable};
 use omarchy_share::ipc::{self, Request, Response};
@@ -33,9 +34,15 @@ const PAIR_AWAIT_TIMEOUT: Duration = Duration::from_secs(300);
 struct Shared {
     browse: BrowseTable,
     pairing: PairingStore,
-    /// Server side: device_id → channel that can push the approval result to
-    /// the still-open TLS session of that device.
-    approval_channels: HashMap<String, Sender<Message>>,
+    /// Server side: device_id → channel to the still-open TLS session of that
+    /// device (used for pairing approvals and clipboard forwarding).
+    session_channels: HashMap<String, Sender<Message>>,
+    /// Client side: channel to the persistent control session (clipboard).
+    client_ctrl_tx: Mutex<Option<Sender<Message>>>,
+    /// Portal backend supervisor status ("running"|"starting"|"failed").
+    portal_status: Arc<Mutex<String>>,
+    /// Shared clipboard sync state (loop prevention across threads).
+    clip: Arc<Mutex<clipboard::SyncState>>,
     /// Announce role changes to the mDNS announcer thread.
     announce_tx: Sender<AnnounceCmd>,
 }
@@ -100,7 +107,10 @@ fn run_daemon() -> Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         browse: BrowseTable::new(),
         pairing: PairingStore::new(&cfg, Duration::from_secs(120)),
-        approval_channels: HashMap::new(),
+        session_channels: HashMap::new(),
+        client_ctrl_tx: Mutex::new(None),
+        portal_status: Arc::new(Mutex::new("stopped".to_string())),
+        clip: Arc::new(Mutex::new(clipboard::SyncState::default())),
         announce_tx,
     }));
 
@@ -114,6 +124,9 @@ fn run_daemon() -> Result<()> {
         cfg.deskflow.port,
     );
     start_control_listener(shared.clone(), cfg.service.ctrl_port);
+    start_portal_supervisor(shared.clone());
+    start_clipboard(shared.clone());
+    start_client_sessions(shared.clone(), engine.clone());
 
     install_signal_handlers(engine.clone(), running.clone(), shared.clone());
 
@@ -391,14 +404,40 @@ fn handle_control_session(
                 fingerprint: my_fp,
             }))?;
             info!("accepted trusted device {device_name} ({device_id})");
-            // Idle session: keep it for future clipboard sync (P5); drop on
-            // socket timeout is fine (client reconnects).
+            // Register the session: pairing approvals and clipboard pushes.
+            let (tx, rx) = mpsc::channel::<Message>();
+            {
+                let mut g = shared.lock().unwrap();
+                g.session_channels.insert(device_id.clone(), tx);
+            }
+            let _ = channel.set_socket_timeout(Duration::from_millis(500));
+            // Idle session: anything arriving on rx is OUTBOUND (sent to the
+            // peer over the wire); inbound arrives via read_line and is
+            // applied locally.
             loop {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(msg) => {
+                        if channel.write_line(&encode(&msg)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
                 match channel.read_line() {
-                    Ok(Some(_)) => {}
-                    Ok(None) | Err(_) => return Ok(()),
+                    Ok(Some(line)) => match omarchy_share::control::decode(&line) {
+                        Ok(Message::Clipboard { text }) => {
+                            apply_inbound_clipboard(&shared, &text);
+                        }
+                        Ok(_) => {}
+                        Err(_) => {}
+                    },
+                    Ok(None) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
                 }
             }
+            return Ok(());
         }
         HelloDecision::FingerprintMismatch => {
             warn!("fingerprint mismatch from {device_id}; refusing");
@@ -414,7 +453,7 @@ fn handle_control_session(
             let (tx, rx) = mpsc::channel::<Message>();
             {
                 let mut g = shared.lock().unwrap();
-                g.approval_channels.insert(device_id.clone(), tx);
+                g.session_channels.insert(device_id.clone(), tx);
             }
             // Wait for approval/rejection or session end.
             loop {
@@ -447,7 +486,263 @@ fn update_last_addr(cfg: &mut Config, device_id: &str, addr: &str) {
 }
 
 // ---------------------------------------------------------------------------
+// portal backend supervisor (client role)
+// ---------------------------------------------------------------------------
+
+fn portal_binary() -> Option<std::path::PathBuf> {
+    if let Ok(v) = std::env::var("OMARCHY_SHARE_PORTAL_BIN") {
+        let p = std::path::PathBuf::from(v);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe
+            .parent()
+            .map(|d| d.join("omarchy-share-portal"))
+            .filter(|p| p.is_file());
+        if let Some(p) = sibling {
+            return Some(p);
+        }
+    }
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(std::path::PathBuf::from)
+        .map(|d| d.join("omarchy-share-portal"))
+        .find(|p| p.is_file())
+}
+
+fn start_portal_supervisor(_shared: Arc<Mutex<Shared>>) {
+    std::thread::Builder::new()
+        .name("portal-supervisor".into())
+        .spawn(move || {
+            let mut child: Option<std::process::Child> = None;
+            let mut failures = 0u32;
+            loop {
+                let role = Config::load().map(|c| c.role).unwrap_or(Role::Server);
+                let want = matches!(role, Role::Client);
+                if want && child.is_none() {
+                    if let Some(bin) = portal_binary() {
+                        match std::process::Command::new(&bin)
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::inherit())
+                            .env("XDG_RUNTIME_DIR", omarchy_share::paths::wayland_runtime())
+                            .env("WAYLAND_DISPLAY", omarchy_share::paths::wayland_display())
+                            .spawn()
+                        {
+                            Ok(c) => {
+                                failures = 0;
+                                info!("portal backend started (pid {})", c.id());
+                                child = Some(c);
+                            }
+                            Err(e) => {
+                                warn!("portal backend spawn failed: {e}");
+                                failures += 1;
+                            }
+                        }
+                    } else {
+                        warn!("omarchy-share-portal binary not found; portal disabled");
+                    }
+                } else if !want && child.is_some() {
+                    if let Some(mut c) = child.take() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                        info!("portal backend stopped");
+                    }
+                    failures = 0;
+                }
+                if let Some(mut c) = child.as_mut() {
+                    match c.try_wait() {
+                        Ok(Some(status)) => {
+                            info!("portal backend exited ({status}); restarting");
+                            child = None;
+                            failures += 1;
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            warn!("portal wait error: {e}");
+                        }
+                    }
+                }
+                let delay = (2u32 << failures.min(4)).min(30);
+                std::thread::sleep(Duration::from_secs(delay as u64));
+            }
+        })
+        .ok();
+}
+
+// ---------------------------------------------------------------------------
+// clipboard sync
+// ---------------------------------------------------------------------------
+
+fn start_clipboard(shared: Arc<Mutex<Shared>>) {
+    std::thread::Builder::new()
+        .name("clipboard".into())
+        .spawn(move || loop {
+            let enabled = Config::load()
+                .map(|c| c.clipboard.enabled)
+                .unwrap_or(false);
+            let peers: Vec<Sender<Message>> = {
+                let g = shared.lock().unwrap();
+                match Config::load().map(|c| c.role).unwrap_or(Role::Server) {
+                    Role::Server => g.session_channels.values().cloned().collect(),
+                    Role::Client => g
+                        .client_ctrl_tx
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|t| vec![t.clone()])
+                        .unwrap_or_default(),
+                }
+            };
+            if enabled && !peers.is_empty() {
+                let clip = shared.lock().unwrap().clip.clone();
+                let mut st = clip.lock().unwrap();
+                let applied = st.last_applied.clone();
+                clipboard::poll_once(&mut st.last_local, &applied, &mut |new| {
+                    let payload = new.to_string();
+                    tracing::debug!("clipboard changed: {} bytes to {} peer(s)", payload.len(), peers.len());
+                    for tx in &peers {
+                        let _ = tx.send(Message::Clipboard { text: payload.clone() });
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_millis(600));
+        })
+        .ok();
+}
+
+fn apply_inbound_clipboard(shared: &Arc<Mutex<Shared>>, text: &str) {
+    let enabled = Config::load()
+        .map(|c| c.clipboard.enabled)
+        .unwrap_or(false);
+    if !enabled {
+        return;
+    }
+    if text.len() > clipboard::MAX_TEXT {
+        tracing::debug!("inbound clipboard too large; ignoring");
+        return;
+    }
+    let accepted = {
+        let g = shared.lock().unwrap();
+        let clip = g.clip.clone();
+        let mut st = clip.lock().unwrap();
+        clipboard::should_accept(&mut st.last_applied, text)
+    };
+    if accepted {
+        tracing::info!("clipboard: applied {} bytes from peer", text.len());
+        clipboard::apply_text(text);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// client persistent control session (clipboard + liveness)
+// ---------------------------------------------------------------------------
+
+fn start_client_sessions(shared: Arc<Mutex<Shared>>, _engine: EngineHandle) {
+    std::thread::Builder::new()
+        .name("client-session".into())
+        .spawn(move || {
+            let mut backoff = 2u64;
+            loop {
+                let cfg = match Config::load() {
+                    Ok(c) => c,
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                };
+                if cfg.role != Role::Client {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                let Some(peer) = cfg.trusted_devices.first() else {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let Some(addr) = peer.last_addr.clone() else {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let peer_port = peer.ctrl_port.unwrap_or(24_881);
+                let (cert, _) = match omarchy_share::tls::load_or_generate_identity(&cfg.identity.name)
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn!("identity for client session: {e}");
+                        std::thread::sleep(Duration::from_secs(5));
+                        continue;
+                    }
+                };
+                let my_fp = omarchy_share::tls::fingerprint_of(cert.as_ref());
+                match omarchy_share::tls::client_connect(&addr, peer_port, Duration::from_secs(15))
+                {
+                    Ok(mut channel) => {
+                        let _ = channel.set_socket_timeout(Duration::from_millis(500));
+                        let (tx, rx) = mpsc::channel::<Message>();
+                        {
+                            let mut g = shared.lock().unwrap();
+                            *g.client_ctrl_tx.lock().unwrap() = Some(tx);
+                        }
+                        if channel
+                            .write_line(&encode(&Message::Hello {
+                                protocol_version: control::CONTROL_PROTOCOL_VERSION,
+                                device_id: cfg.identity.id.clone(),
+                                device_name: cfg.identity.name.clone(),
+                                fingerprint: my_fp,
+                            }))
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        loop {
+                            match rx.recv_timeout(Duration::from_millis(100)) {
+                                Ok(Message::Clipboard { text }) => {
+                                    if channel.write_line(&encode(&Message::Clipboard { text })).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                            match channel.read_line() {
+                                Ok(Some(line)) => {
+                                    if let Ok(Message::Clipboard { text }) =
+                                        omarchy_share::control::decode(&line)
+                                    {
+                                        apply_inbound_clipboard(&shared, &text);
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                                Err(_) => break,
+                            }
+                        }
+                        {
+                            let mut g = shared.lock().unwrap();
+                            *g.client_ctrl_tx.lock().unwrap() = None;
+                        }
+                        backoff = (backoff * 2).min(30);
+                    }
+                    Err(e) => {
+                        tracing::debug!("client session connect failed: {e}");
+                        std::thread::sleep(Duration::from_secs(backoff));
+                        backoff = (backoff * 2).min(30);
+                        continue;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        })
+        .ok();
+}
+
+// ---------------------------------------------------------------------------
 // IPC
+
 // ---------------------------------------------------------------------------
 
 fn handle_connection(stream: UnixStream, engine: EngineHandle, shared: Arc<Mutex<Shared>>) {
@@ -500,10 +795,11 @@ fn dispatch(req: &Request, engine: &EngineHandle, shared: &Arc<Mutex<Shared>>) -
         "set_role" => handle_set_role(id, req, engine, shared),
         "set_clipboard" => handle_set_clipboard(id, req),
         "remove_device" => handle_remove_device(id, req),
+        "set_topology" => handle_set_topology(id, req, engine),
         "browse_list" => Response::ok(id, browse_value(shared)),
         "pair_list" => Response::ok(id, pair_list_value(shared)),
         "pair_connect" => handle_pair_connect(id, req, shared),
-        "pair_approve" => handle_pair_approve(id, req, shared),
+        "pair_approve" => handle_pair_approve(id, req, engine, shared),
         "pair_reject" => handle_pair_reject(id, req, shared),
         "start" | "stop" | "restart" => Response::ok(id, engine_cmd(&req.method, engine).into()),
         "doctor" => {
@@ -541,6 +837,8 @@ fn status_value(engine: &EngineHandle, shared: &Arc<Mutex<Shared>>) -> serde_jso
         "control_port": cfg.as_ref().map(|c| c.service.ctrl_port).unwrap_or(0),
         "discovered": g.browse.services().len(),
         "pending_pairs": g.pairing.pending_count(),
+        "portal": g.portal_status.lock().unwrap().clone(),
+        "clipboard_state": g.clip.lock().unwrap().last_applied.as_ref().map(|s| s.len()).unwrap_or(0),
         "engine": json!({
             "status": eng.status,
             "pid": eng.pid,
@@ -666,6 +964,7 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
                         name: server_name.clone(),
                         fingerprint: Some(fingerprint),
                         last_addr: Some(host.to_string()),
+                        ctrl_port: Some(port),
                         paired_at: Some(now_iso()),
                         topology: None,
                     },
@@ -693,6 +992,7 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
                         name: server_name.clone(),
                         fingerprint: Some(fingerprint),
                         last_addr: Some(host.to_string()),
+                        ctrl_port: Some(port),
                         paired_at: Some(now_iso()),
                         topology: None,
                     },
@@ -717,7 +1017,7 @@ fn restart_engine_for_client(_cfg: &Config) {
     let _ = ipc::request("restart", json!({}), Duration::from_secs(5));
 }
 
-fn handle_pair_approve(id: u64, req: &Request, shared: &Arc<Mutex<Shared>>) -> Response {
+fn handle_pair_approve(id: u64, req: &Request, engine: &EngineHandle, shared: &Arc<Mutex<Shared>>) -> Response {
     let Some(pair_id) = req.params.get("pair_id").and_then(|v| v.as_str()) else {
         return Response::err(id, "param pair_id required");
     };
@@ -736,7 +1036,9 @@ fn handle_pair_approve(id: u64, req: &Request, shared: &Arc<Mutex<Shared>>) -> R
         device.name,
         device.last_addr.clone().unwrap_or_default()
     );
-    if let Some(tx) = g.approval_channels.remove(&device.id) {
+    // A new client screen: regenerate the layout so the engine accepts it.
+    let _ = engine.restart();
+    if let Some(tx) = g.session_channels.remove(&device.id) {
         let _ = tx.send(Message::PairApproved {
             server_id: cfg.identity.id.clone(),
             server_name: cfg.identity.name.clone(),
@@ -765,7 +1067,7 @@ fn handle_pair_reject(id: u64, req: &Request, shared: &Arc<Mutex<Shared>>) -> Re
     match g.pairing.reject(pair_id) {
         Ok(()) => {
             if let Some(dev) = device_id {
-                if let Some(tx) = g.approval_channels.remove(&dev) {
+                if let Some(tx) = g.session_channels.remove(&dev) {
                     let _ = tx.send(Message::PairRejected {
                         reason: "rejected by the server user".into(),
                     });
@@ -775,6 +1077,36 @@ fn handle_pair_reject(id: u64, req: &Request, shared: &Arc<Mutex<Shared>>) -> Re
         }
         Err(e) => Response::err(id, e.to_string()),
     }
+}
+
+fn handle_set_topology(id: u64, req: &Request, engine: &EngineHandle) -> Response {
+    let device_id = match req.params.get("id").and_then(|v| v.as_str()) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => return Response::err(id, "param id required"),
+    };
+    let dir = match req.params.get("dir").and_then(|v| v.as_str()) {
+        Some("left") => Topology::Left,
+        Some("right") => Topology::Right,
+        Some("top") => Topology::Top,
+        Some("bottom") => Topology::Bottom,
+        _ => return Response::err(id, "param dir must be left|right|top|bottom"),
+    };
+    let mut cfg = match Config::load() {
+        Ok(c) => c,
+        Err(e) => return Response::err(id, e.to_string()),
+    };
+    match cfg.trusted_devices.iter_mut().find(|d| d.id == device_id) {
+        Some(dev) => dev.topology = Some(dir),
+        None => return Response::err(id, format!("no trusted device with id {device_id}")),
+    }
+    if let Err(e) = cfg.save() {
+        return Response::err(id, e.to_string());
+    }
+    // regenerate deskflow layout + restart engine so the change applies
+    if let Err(e) = engine.restart() {
+        return Response::err(id, e.to_string());
+    }
+    Response::ok(id, json!({ "device": device_id, "topology": "set" }))
 }
 
 fn handle_set_role(id: u64, req: &Request, engine: &EngineHandle, shared: &Arc<Mutex<Shared>>) -> Response {

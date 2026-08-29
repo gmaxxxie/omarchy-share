@@ -81,6 +81,10 @@ pub struct DeskflowCfg {
     pub port: u16,
     /// TLS between engine peers (strongly recommended).
     pub tls: bool,
+    /// Verify peer engine certificates against deskflow's fingerprint DB.
+    /// Default true (production). Pairing seeds the DBs (P6); temporarily
+    /// disable only on trusted LANs for testing.
+    pub check_peers: bool,
 }
 
 impl Default for DeskflowCfg {
@@ -88,6 +92,7 @@ impl Default for DeskflowCfg {
         DeskflowCfg {
             port: 24_800,
             tls: true,
+            check_peers: true,
         }
     }
 }
@@ -113,6 +118,8 @@ pub struct TrustedDevice {
     /// TLS certificate fingerprint of the peer (exchanged at pairing).
     pub fingerprint: Option<String>,
     pub last_addr: Option<String>,
+    /// Control-channel port the peer listens on (server side at pairing).
+    pub ctrl_port: Option<u16>,
     pub paired_at: Option<String>,
     /// Position relative to the server screen. `None` ⇒ default (right).
     pub topology: Option<Topology>,
@@ -125,6 +132,7 @@ impl Default for TrustedDevice {
             name: String::new(),
             fingerprint: None,
             last_addr: None,
+            ctrl_port: None,
             paired_at: None,
             topology: None,
         }

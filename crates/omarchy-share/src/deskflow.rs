@@ -112,6 +112,9 @@ pub fn engine_command(role: Role, paths: &EnginePaths) -> Result<Command> {
     let bin = detect_binary()?;
     let p = paths.for_mode(role);
     let mut cmd = Command::new(&bin);
+    // single-instance lock is global across modes; always allow a fresh
+    // instance (pairings/same-box testing depend on it)
+    cmd.arg("--new-instance");
     match role {
         Role::Server => {
             cmd.arg("server").arg("-s").arg(&p.settings_file);
@@ -122,7 +125,9 @@ pub fn engine_command(role: Role, paths: &EnginePaths) -> Result<Command> {
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit()); // journald / daemon log
+        .stderr(Stdio::inherit()) // journald / daemon log
+        .env("XDG_RUNTIME_DIR", crate::paths::wayland_runtime())
+        .env("WAYLAND_DISPLAY", crate::paths::wayland_display());
     debug!("engine command: {:?} {:?} -s {:?}", bin, match role {
         Role::Server => "server",
         Role::Client => "client",
@@ -154,11 +159,12 @@ pub fn generate_config(
             let settings = format!(
                 "[core]\ncoreMode=server\ncomputerName={name}\n{ip_line}\n\
                  [server]\nexternalConfig=true\nexternalConfigFile={layout}\n\
-                 [security]\ntlsEnabled={tls}\ncheckPeerFingerprints=true\ncertificate={cert}\n\
+                 [security]\ntlsEnabled={tls}\ncheckPeerFingerprints={check}\ncertificate={cert}\n\
                  [daemon]\nlogLevel=info\n",
                 name = cfg.identity.name,
                 layout = mode_paths.layout_file.as_ref().unwrap().display(),
                 tls = tls_enabled,
+                check = cfg.deskflow.check_peers,
                 cert = paths.tls_dir.join("deskflow.pem").display(),
             );
             write_0600(&mode_paths.settings_file, settings.as_bytes())?;
@@ -174,19 +180,62 @@ pub fn generate_config(
                     "client mode requires a server address (pairing/discovery first)".into(),
                 )
             })?;
+            if tls_enabled {
+                ensure_deskflow_cert(&paths.tls_dir, &cfg.identity.name)?;
+            }
             let settings = format!(
                 "[core]\ncoreMode=client\ncomputerName={name}\n\
                  [client]\nremoteHost={addr}\n\
-                 [security]\ntlsEnabled={tls}\ncheckPeerFingerprints=true\ncertificate={cert}\n\
+                 [security]\ntlsEnabled={tls}\ncheckPeerFingerprints={check}\ncertificate={cert}\n\
                  [daemon]\nlogLevel=info\n",
                 name = cfg.identity.name,
                 tls = tls_enabled,
+                check = cfg.deskflow.check_peers,
                 cert = paths.tls_dir.join("deskflow.pem").display(),
             );
             write_0600(&mode_paths.settings_file, settings.as_bytes())?;
         }
     }
     Ok(())
+}
+
+/// Create a `deskflow.pem` (private key + certificate) for the client when
+/// TLS is enabled; deskflow-core does not self-generate client certs.
+fn ensure_deskflow_cert(tls_dir: &Path, name: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let pem_path = tls_dir.join("deskflow.pem");
+    if pem_path.exists() {
+        return Ok(());
+    }
+    let key = rcgen::KeyPair::generate().map_err(|e| Error::Deskflow(format!("keygen: {e}")))?;
+    let mut params = rcgen::CertificateParams::new(vec![])
+        .map_err(|e| Error::Deskflow(format!("cert params: {e}")))?;
+    params.distinguished_name.push(rcgen::DnType::CommonName, name);
+    let cert_d = params
+        .self_signed(&key)
+        .map_err(|e| Error::Deskflow(format!("self-sign: {e}")))?;
+    let key_pem = deskflow_pem_encode("PRIVATE KEY", &key.serialize_der());
+    let cert_pem = cert_d.pem();
+    let mut f = std::fs::File::create(&pem_path)?;
+    use std::io::Write;
+    f.write_all(key_pem.as_bytes())?;
+    f.write_all(cert_pem.as_bytes())?;
+    let mut perm = f.metadata()?.permissions();
+    perm.set_mode(0o600);
+    f.set_permissions(perm)?;
+    Ok(())
+}
+
+fn deskflow_pem_encode(label: &str, der: &[u8]) -> String {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(chunk).unwrap());
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
 }
 
 /// Render the synergy-style server layout from the trusted device list.
@@ -265,6 +314,9 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 
 /// Run a command with a timeout (poll-based), returning trimmed stdout.
 pub fn run_checked(mut cmd: Command, timeout: std::time::Duration) -> Result<Option<String>> {
+    // Always capture stdout; callers that need inherited output pass it via
+    // their own child handling (this helper is for short query commands).
+    cmd.stdout(Stdio::piped());
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::Deskflow(format!("spawn failed: {e}")))?;

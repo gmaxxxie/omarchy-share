@@ -176,6 +176,7 @@ impl PairingStore {
             name: pending.device_name.clone(),
             fingerprint: Some(pending.fingerprint.clone()),
             last_addr: Some(pending.addr.clone()),
+            ctrl_port: None, // server does not track the client's own port
             paired_at: Some(now_iso()),
             topology: None, // default (right)
         };
