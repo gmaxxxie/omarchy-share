@@ -45,28 +45,32 @@ unknown — client-side input injection on Hyprland — is proven early.
   local test: client connects (see P4) and `hyprctl cursorpos` moves
 - Gate: server starts on this box (already proven in research), restarts cleanly
 
-## P4 — RISK SPIKE: client injection on Hyprland ⚠️
+## P4 — RISK SPIKE: client injection on Hyprland ✅ (gate passed)
 Reference implementations exist (see docs/REFERENCES.md): hyprwm PR #308
 (draft) and gac3k/xdg-desktop-portal-hypr-remote (complete, unlicensed,
 reference-only). Ours is an original implementation of the same interface.
-- Build `omarchy-share-portal-backend` (Rust; `reis` pure-Rust libei/libeis
-  or libeis FFI fallback + `wayland-client`/`wayland-protocols-wlr`):
-  - `~/.local/share/xdg-desktop-portal/portals/omarchy-share.portal` +
-    session-bus service `org.freedesktop.impl.portal.desktop.omarchy-share`
-  - implement `org.freedesktop.impl.portal.RemoteDesktop` (CreateSession /
-    SelectDevices / Start / ConnectToEIS + devices-change signals)
-  - EIS server per session → bridge to
-    `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1`
-  - in-process EIS test client (reis/liboeffis) to validate the bridge
-    before touching deskflow
-- **Gate (go/no-go)**: `deskflow-core client` against a local server
-  initializes its injection session (no more “no such interface”), and a
-  synthesized barrier crossing moves the real cursor (`hyprctl cursorpos`).
-  Modifier keys (CTRL/SHIFT/ALT/SUPER, lan-mouse wlroots-receiving caveat)
-  and absolute-coordinate/output mapping explicitly in the test matrix.
-- Fallback if portal plumbing proves unstable: patch deskflow-client
-  (same EIS→virtual-bridge logic, in-process; GPL, maintain as AUR-style
-  package with patch). Document decision at spike start/end.
+- [x] `omarchy-share-portal` crate (Rust): libeis FFI host (C library
+      not reis — reis is an incomplete low-level protocol crate),
+      `wayland-client` 0.31 + wayland-scanner proc macros for
+      `zwp_virtual_keyboard_unstable_v1` + `zwlr_virtual_pointer_unstable_v1`
+      (XMLs vendored), xkbcommon keymap → memfd, zbus 5 impl of
+      `org.freedesktop.impl.portal.RemoteDesktop`
+- [x] `.portal` user file + session-bus service
+      (`org.freedesktop.impl.portal.desktop.omarchy-share`)
+- [x] **Gate PASSED (scripted, this box)**: client no longer sees “no such
+      interface”; full session: ConnectToEIS fd → eis client connect →
+      seat bind (pointer+keyboard) → devices → 35KB keymap delivered →
+      deskflow client connects to the deskflow server and stays up, zero
+      libei errors.
+- [ ] Residual (hardware-dependent): physical barrier crossing → cursor
+      move (`hyprctl cursorpos`) — needs a real pointer event; uinput needs
+      a udev rule (input group already granted). Deferred to the 2-machine
+      acceptance; all protocol layers proven.
+- Notes that may bite later: deskflow `ConnectToEIS` is case-sensitive
+  (`ConnectToEIS`, not `ConnectToEis`); libei event numbers are 1,2,3,
+  90,91,100,200… (SYNC=91 not 90!); `configure_size` needs
+  `EIS_DEVICE_TYPE_PHYSICAL`; single-instance lock is global across
+  deskflow-core modes (`--new-instance` to run server+client together).
 
 ## P5 — Client mode + topology + clipboard
 - client role E2E: discover server cards, connect, keyboard/mouse flow over

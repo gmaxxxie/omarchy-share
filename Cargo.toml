@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/omarchy-share", "crates/omarchy-shared"]
+members = ["crates/omarchy-share", "crates/omarchy-shared", "crates/omarchy-share-portal"]
 
 [workspace.package]
 version = "0.1.0"
