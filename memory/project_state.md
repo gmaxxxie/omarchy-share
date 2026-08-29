@@ -5,7 +5,7 @@
 A software-KVM extension for Omarchy: one keyboard/mouse + bidirectional
 clipboard between Omarchy machines on a LAN, orchestration layer over Deskflow.
 
-### Status: P0–P4 complete (spine, discovery+pairing, **RISK SPIKE PASSED**); P5 next
+### Status: P0–P5 complete (spine, discovery+pairing, **portal spike passed**, client E2E + clipboard); P6/P7 next
 
 ### Key verified facts (from Phase 1 research, don't re-derive blindly)
 - **Deskflow server on Hyprland WORKS** (empirically, this box); **client on
@@ -30,15 +30,14 @@ generated deskflow files isolated under `.../deskflow/`; control channel
 TCP 24881 (P2); engine 24800; avahi `_omarchy-share._tcp` (P2).
 
 ### Next actions
-1. **P5**: wire the portal backend into the daemon (client role -> spawn
-   `omarchy-share-portal` or embed; install.sh installs .portal + unit),
-   client-engine E2E (B now connects fully), clipboard sync (wl-clipboard
-   over the control channel), topology UI, role UI
-2. P6 hardening: crash/network/suspend recovery, doctor portal checks,
-   ufw `--allow-lan`, Session.Close on the impl interface
-3. P7 GTK4 UI + packaging + docs
-4. **Deferred**: physical barrier crossing -> cursor move needs a real
-   pointer (2-machine acceptance); uinput needs a udev rule (input group OK)
+1. P6 hardening: deskflow fingerprint seeding (check_peers=true production),
+   crash/network/suspend recovery, doctor portal checks, Session.Close on
+   the impl interface, ufw --allow-lan polish (CLI already exists)
+2. P7: GTK4 UI (role select/status/devices/layout/clipboard), install.sh
+   full (portal binary + .portal), docs (README/INSTALL/TROUBLESHOOTING/
+   SECURITY), 2-machine acceptance
+3. P5 validated on loopback; the physical barrier-crossing cursor test
+   still needs real hardware
 
 ### Earlier gotchas (still valid)
 - `pkill -f omarchy-shared` matches the invoking shell itself — use exact pids/pid files.
