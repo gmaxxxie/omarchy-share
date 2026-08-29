@@ -5,6 +5,8 @@
 //! this module only.
 
 use std::io::{Read, Write};
+
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -201,8 +203,9 @@ pub fn generate_config(
 
 /// Create a `deskflow.pem` (private key + certificate) for the client when
 /// TLS is enabled; deskflow-core does not self-generate client certs.
-fn ensure_deskflow_cert(tls_dir: &Path, name: &str) -> Result<()> {
+pub fn ensure_deskflow_cert(tls_dir: &Path, name: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(tls_dir)?;
     let pem_path = tls_dir.join("deskflow.pem");
     if pem_path.exists() {
         return Ok(());
@@ -348,6 +351,48 @@ pub fn run_checked(mut cmd: Command, timeout: std::time::Duration) -> Result<Opt
     }
 }
 
+/// Read the cert DER from our `deskflow.pem` (private key + cert combined).
+fn deskflow_cert_der(tls_dir: &Path) -> Option<Vec<u8>> {
+    let pem_path = tls_dir.join("deskflow.pem");
+    let pem = std::fs::read_to_string(&pem_path).ok()?;
+    let cert = rustls_pemfile::certs(&mut pem.as_bytes())
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .ok()?
+        .into_iter()
+        .next()?;
+    Some(cert.as_ref().to_vec())
+}
+
+/// The deskflow fingerprint DB line for our own engine certificate, e.g.
+/// `v2:sha256:abcd…` (deskflow stores peer-cert SHA-256 in this format).
+pub fn engine_fingerprint_line(tls_dir: &Path) -> Option<String> {
+    let der = deskflow_cert_der(tls_dir)?;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(&der);
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("v2:sha256:{hex}"))
+}
+
+/// Write/append a peer engine fingerprint into a deskflow trust DB
+/// (trusted-servers on the client, trusted-clients on the server). Merges
+/// without duplicates; mode 0600.
+pub fn seed_fingerprint(db_path: &Path, line: &str) -> Result<()> {
+    let mut existing = std::fs::read_to_string(db_path).unwrap_or_default();
+    let mut lines = existing
+        .lines()
+        .map(|l| l.to_string())
+        .collect::<Vec<String>>();
+    if !lines.iter().any(|l| l == line) {
+        lines.push(line.to_string());
+    }
+    existing = lines.join("\n");
+    if !existing.is_empty() {
+        existing.push('\n');
+    }
+    write_0600(db_path, existing.as_bytes())
+}
+
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
@@ -434,6 +479,38 @@ mod tests {
         assert!(settings.contains("computerName=omarchy-a"));
         let layout = std::fs::read_to_string(paths.layout_file.unwrap()).unwrap();
         assert!(layout.contains("right = omarchy-b"));
+    }
+
+    #[test]
+    fn fingerprint_line_and_seed_merge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tls = tmp.path().join("tls");
+        std::fs::create_dir_all(&tls).unwrap();
+        // build a deskflow.pem (key + cert) with rcgen like ensure_deskflow_cert
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
+        params.distinguished_name.push(rcgen::DnType::CommonName, "omarchy-b");
+        let cert = params.self_signed(&key).unwrap();
+        let mut pem = deskflow_pem_encode("PRIVATE KEY", &key.serialize_der());
+        pem.push_str(&cert.pem());
+        std::fs::write(tls.join("deskflow.pem"), pem).unwrap();
+
+        let line = engine_fingerprint_line(&tls).expect("engine fingerprint line");
+        assert!(line.starts_with("v2:sha256:"), "{line}");
+        assert_eq!(line.len(), "v2:sha256:".len() + 64);
+
+        let db = tls.join("trusted-clients");
+        seed_fingerprint(&db, &line).unwrap();
+        seed_fingerprint(&db, &line).unwrap(); // duplicate ignored
+        let db_content = std::fs::read_to_string(&db).unwrap();
+        assert_eq!(db_content.trim().lines().count(), 1);
+        assert!(db_content.contains(&line));
+
+        // round-trip via deskflow's own parser conventions (fromDbLine):
+        let parts: Vec<&str> = line.split(':').collect();
+        assert_eq!(parts[0], "v2");
+        assert_eq!(parts[1], "sha256");
+        assert_eq!(parts[2].len(), 64);
     }
 
     #[test]

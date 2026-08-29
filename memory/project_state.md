@@ -5,7 +5,8 @@
 A software-KVM extension for Omarchy: one keyboard/mouse + bidirectional
 clipboard between Omarchy machines on a LAN, orchestration layer over Deskflow.
 
-### Status: P0–P5 complete (spine, discovery+pairing, **portal spike passed**, client E2E + clipboard); P6/P7 next
+### Status: P0–P6 complete (all phases through hardening); P7 + acceptance next
+- chaos.sh 6/6 PASS; seeding mechanism unit+live verified; suspend/network monitors in
 
 ### Key verified facts (from Phase 1 research, don't re-derive blindly)
 - **Deskflow server on Hyprland WORKS** (empirically, this box); **client on

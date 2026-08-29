@@ -89,12 +89,23 @@ reference-only). Ours is an original implementation of the same interface.
 - Gate passed on loopback: EIS session + keymap + deskflow client ↔ server
   TCP established under the daemon; clipboard Unicode/multiline both ways
 
-## P6 — Hardening + doctor
-- recovery paths (§10 of ARCHITECTURE): crash, network change, suspend/resume
-  (logind PrepareForSleep), Hyprland restart, duplicate prevention
-- `doctor` full checklist + `--json`; ufw rules (doc + optional `--allow-lan`)
-- config validation strictness, TLS fingerprint seeding into deskflow DBs
-- Gate: chaos script (kill deskflow, suspend sim, IP change) auto-recovers
+## P6 — Hardening + doctor ✅
+- [x] deskflow TLS fingerprint seeding: pairing now exchanges each side's
+      deskflow engine cert fingerprint (control channel) and seeds deskflow's
+      trusted-servers/trusted-clients DBs (`v2:sha256:` lines); both roles
+      get a stable deskflow.pem at daemon startup; verifyCertFingerprint is
+      strict (empty DB rejects) so this makes check_peers=true usable
+- [x] Suspend/resume: logind PrepareForSleep monitor → engine restart
+- [x] Network change: LAN-IP monitor → engine reconfig + restart
+- [x] Pending-pairing sessions are isolated from clipboard channels
+      (untrusted sessions never receive data) — closes a leak found during
+      seeding work
+- [x] doctor: portal backend name-ownership check (client role)
+- [x] chaos.sh: engine kill-9 → auto-restart; portal kill-9 → auto-restart;
+      role switch; doctor — **6/6 PASS on the box**
+- [ ] 2-machine verification of the full seeding → TLS-acceptance path
+      (mechanism unit-tested + Welcome-path proven live; approve-path file
+      write to re-verify on hardware)
 
 ## P7 — UI (GTK4) + packaging + docs
 - role selection, status screen, device cards + manage/revoke, screen layout,

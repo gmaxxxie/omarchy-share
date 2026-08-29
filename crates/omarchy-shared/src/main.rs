@@ -34,9 +34,12 @@ const PAIR_AWAIT_TIMEOUT: Duration = Duration::from_secs(300);
 struct Shared {
     browse: BrowseTable,
     pairing: PairingStore,
-    /// Server side: device_id → channel to the still-open TLS session of that
-    /// device (used for pairing approvals and clipboard forwarding).
+    /// Server side: device_id → channel to the still-open TLS session of a
+    /// **trusted** device (clipboard forwarding).
     session_channels: HashMap<String, Sender<Message>>,
+    /// Server side: device_id → channel of a **pending** pairing session
+    /// (approval/rejection push only; untrusted sessions never receive data).
+    approval_channels: HashMap<String, Sender<Message>>,
     /// Client side: channel to the persistent control session (clipboard).
     client_ctrl_tx: Mutex<Option<Sender<Message>>>,
     /// Portal backend supervisor status ("running"|"starting"|"failed").
@@ -86,6 +89,14 @@ fn run_daemon() -> Result<()> {
 
     paths::ensure(true)?;
 
+    // A client needs its deskflow engine certificate before any peer can
+    // seed it into a trust DB — ensure it exists at startup (engine config
+    // generation also handles it, but pairing happens before the engine).
+    // Both roles need a stable deskflow engine certificate at startup so
+    // pairing can exchange/seed fingerprints (engine TLS uses it too).
+    let deskflow_tls = paths::deskflow_dir().join("tls");
+    let _ = omarchy_share::deskflow::ensure_deskflow_cert(&deskflow_tls, &cfg.identity.name);
+
     // single instance
     let sock_path = paths::socket_path();
     if sock_path.exists() {
@@ -108,6 +119,7 @@ fn run_daemon() -> Result<()> {
         browse: BrowseTable::new(),
         pairing: PairingStore::new(&cfg, Duration::from_secs(120)),
         session_channels: HashMap::new(),
+        approval_channels: HashMap::new(),
         client_ctrl_tx: Mutex::new(None),
         portal_status: Arc::new(Mutex::new("stopped".to_string())),
         clip: Arc::new(Mutex::new(clipboard::SyncState::default())),
@@ -127,6 +139,8 @@ fn run_daemon() -> Result<()> {
     start_portal_supervisor(shared.clone());
     start_clipboard(shared.clone());
     start_client_sessions(shared.clone(), engine.clone());
+    start_resume_monitor(engine.clone());
+    start_network_monitor(engine.clone());
 
     install_signal_handlers(engine.clone(), running.clone(), shared.clone());
 
@@ -361,11 +375,17 @@ fn handle_control_session(
         device_id,
         device_name,
         fingerprint,
+        engine_fp,
     } = hello
     else {
         return Err(Error::Ipc("first message is not Hello".into()));
     };
-    let (did, dname, dfp) = (device_id.clone(), device_name.clone(), fingerprint.clone());
+    let (did, dname, dfp, defp) = (
+        device_id.clone(),
+        device_name.clone(),
+        fingerprint.clone(),
+        engine_fp.clone(),
+    );
     if protocol_version != control::CONTROL_PROTOCOL_VERSION {
         channel.write_line(&encode(&Message::PairRejected {
             reason: format!(
@@ -386,6 +406,7 @@ fn handle_control_session(
                 device_id: did,
                 device_name: dname,
                 fingerprint: dfp,
+                engine_fp: defp,
             },
             &peer_ip,
         )
@@ -397,11 +418,13 @@ fn handle_control_session(
             update_last_addr(&mut cfg, &device_id, &peer_ip);
             let (cert, _) = tls::load_or_generate_identity("omarchy-share")?;
             let my_fp = tls::fingerprint_of(cert.as_ref());
+            let my_engine_fp = omarchy_share::deskflow::engine_fingerprint_line(&paths::deskflow_dir().join("tls"));
             channel.write_line(&encode(&Message::Welcome {
                 protocol_version: control::CONTROL_PROTOCOL_VERSION,
                 server_id: cfg.identity.id.clone(),
                 server_name: cfg.identity.name.clone(),
                 fingerprint: my_fp,
+                engine_fp: my_engine_fp,
             }))?;
             info!("accepted trusted device {device_name} ({device_id})");
             // Register the session: pairing approvals and clipboard pushes.
@@ -453,7 +476,7 @@ fn handle_control_session(
             let (tx, rx) = mpsc::channel::<Message>();
             {
                 let mut g = shared.lock().unwrap();
-                g.session_channels.insert(device_id.clone(), tx);
+                g.approval_channels.insert(device_id.clone(), tx);
             }
             // Wait for approval/rejection or session end.
             loop {
@@ -463,6 +486,20 @@ fn handle_control_session(
                     Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 };
                 channel.write_line(&encode(&msg))?;
+                if matches!(msg, Message::PairRejected { .. }) {
+                    return Ok(());
+                }
+                // PairApproved: linger so the client consumes the message
+                // before we close (a hard close can lose it).
+                let _ = channel.set_socket_timeout(Duration::from_millis(500));
+                for _ in 0..12 {
+                    match channel.read_line() {
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(e) if e.kind() != std::io::ErrorKind::TimedOut => break,
+                        Err(_) => {}
+                    }
+                }
                 return Ok(());
             }
         }
@@ -686,12 +723,16 @@ fn start_client_sessions(shared: Arc<Mutex<Shared>>, _engine: EngineHandle) {
                             let mut g = shared.lock().unwrap();
                             *g.client_ctrl_tx.lock().unwrap() = Some(tx);
                         }
+                        let my_engine_fp = omarchy_share::deskflow::engine_fingerprint_line(
+                            &paths::deskflow_dir().join("tls"),
+                        );
                         if channel
                             .write_line(&encode(&Message::Hello {
                                 protocol_version: control::CONTROL_PROTOCOL_VERSION,
                                 device_id: cfg.identity.id.clone(),
                                 device_name: cfg.identity.name.clone(),
                                 fingerprint: my_fp,
+                                engine_fp: my_engine_fp,
                             }))
                             .is_err()
                         {
@@ -735,6 +776,72 @@ fn start_client_sessions(shared: Arc<Mutex<Shared>>, _engine: EngineHandle) {
                     }
                 }
                 std::thread::sleep(Duration::from_secs(1));
+            }
+        })
+        .ok();
+}
+
+// ---------------------------------------------------------------------------
+// resume (suspend/resume) + network-change recovery
+// ---------------------------------------------------------------------------
+
+fn start_resume_monitor(engine: EngineHandle) {
+    std::thread::Builder::new()
+        .name("resume-monitor".into())
+        .spawn(move || {
+            // Listen for logind PrepareForSleep: "boolean false" = resumed.
+            let mut cmd = match std::process::Command::new("dbus-monitor")
+                .arg("--system")
+                .arg("type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(_) => {
+                    debug!("dbus-monitor unavailable; suspend/resume recovery disabled");
+                    return;
+                }
+            };
+            let stdout = child_stdout(&mut cmd);
+            let Some(stdout) = stdout else { return };
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if line.contains("boolean false") {
+                    info!("system resumed; restarting engine and sessions");
+                    let _ = engine.restart();
+                }
+            }
+        })
+        .ok();
+}
+
+fn child_stdout(cmd: &mut std::process::Child) -> Option<std::process::ChildStdout> {
+    cmd.stdout.take()
+}
+
+fn start_network_monitor(engine: EngineHandle) {
+    std::thread::Builder::new()
+        .name("network-monitor".into())
+        .spawn(move || {
+            let mut last_ip: Option<String> = None;
+            loop {
+                let now = doctor::lan_interface().map(|(_, ip)| ip);
+                if now != last_ip {
+                    if last_ip.is_some() && now.is_some() {
+                        info!(
+                            "LAN address changed {} -> {}; reconfiguring engine",
+                            last_ip.as_deref().unwrap_or("?"),
+                            now.as_deref().unwrap_or("?")
+                        );
+                        let _ = engine.restart();
+                    }
+                    last_ip = now;
+                }
+                std::thread::sleep(Duration::from_secs(12));
             }
         })
         .ok();
@@ -936,11 +1043,15 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
     let my_fp = tls::fingerprint_of(cert.as_ref());
     let mut channel = tls::client_connect(host, port, PAIR_AWAIT_TIMEOUT)?;
 
+    let my_engine_fp = omarchy_share::deskflow::engine_fingerprint_line(
+        &paths::deskflow_dir().join("tls"),
+    );
     channel.write_line(&encode(&Message::Hello {
         protocol_version: control::CONTROL_PROTOCOL_VERSION,
         device_id: cfg.identity.id.clone(),
         device_name: cfg.identity.name.clone(),
         fingerprint: my_fp,
+        engine_fp: my_engine_fp,
     }))?;
 
     loop {
@@ -952,9 +1063,11 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
                 server_id,
                 server_name,
                 fingerprint,
+                engine_fp,
                 ..
             } => {
                 info!("paired with {server_name} ({server_id})");
+                seed_server_engine_fp(engine_fp.clone());
                 let mut cfg = Config::load()?;
                 let mut g = shared.lock().unwrap();
                 g.pairing.record_remote(
@@ -981,8 +1094,10 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
                 server_id,
                 server_name,
                 fingerprint,
+                engine_fp,
             } => {
                 info!("pairing approved by {server_name} ({server_id})");
+                seed_server_engine_fp(engine_fp.clone());
                 let mut cfg = Config::load()?;
                 let mut g = shared.lock().unwrap();
                 g.pairing.record_remote(
@@ -999,6 +1114,7 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
                 )?;
                 drop(g);
                 restart_engine_for_client(&cfg);
+                info!("engine reconnected for client role");
                 return Ok(());
             }
             Message::PairRejected { reason } => {
@@ -1007,6 +1123,16 @@ fn client_pair_flow(host: &str, port: u16, shared: Arc<Mutex<Shared>>) -> Result
             other => {
                 debug!("ignoring control message during pairing: {other:?}");
             }
+        }
+    }
+}
+
+fn seed_server_engine_fp(engine_fp: Option<String>) {
+    if let Some(line) = engine_fp {
+        let db = paths::deskflow_dir().join("tls").join("trusted-servers");
+        match omarchy_share::deskflow::seed_fingerprint(&db, &line) {
+            Ok(()) => tracing::debug!("seeded trusted-servers"),
+            Err(e) => warn!("failed to seed trusted-servers: {e}"),
         }
     }
 }
@@ -1036,13 +1162,25 @@ fn handle_pair_approve(id: u64, req: &Request, engine: &EngineHandle, shared: &A
         device.name,
         device.last_addr.clone().unwrap_or_default()
     );
-    // A new client screen: regenerate the layout so the engine accepts it.
+    // Seed our trusted-clients with the peer's engine fingerprint so
+    // deskflow TLS (check_peers) accepts it, then regenerate the layout.
+    if let Some(line) = g.pairing.pending_engine_fp(pair_id) {
+        let db = paths::deskflow_dir().join("tls").join("trusted-clients");
+        match omarchy_share::deskflow::seed_fingerprint(&db, &line) {
+            Ok(()) => tracing::debug!("seeded trusted-clients"),
+            Err(e) => warn!("failed to seed trusted-clients: {e}"),
+        }
+    }
     let _ = engine.restart();
-    if let Some(tx) = g.session_channels.remove(&device.id) {
+    if let Some(tx) = g.approval_channels.remove(&device.id) {
+        let server_engine_fp = omarchy_share::deskflow::engine_fingerprint_line(
+            &paths::deskflow_dir().join("tls"),
+        );
         let _ = tx.send(Message::PairApproved {
             server_id: cfg.identity.id.clone(),
             server_name: cfg.identity.name.clone(),
             fingerprint: device.fingerprint.clone().unwrap_or_default(),
+            engine_fp: server_engine_fp,
         });
         Response::ok(id, json!({ "approved": true, "device": device.id }))
     } else {
@@ -1067,7 +1205,7 @@ fn handle_pair_reject(id: u64, req: &Request, shared: &Arc<Mutex<Shared>>) -> Re
     match g.pairing.reject(pair_id) {
         Ok(()) => {
             if let Some(dev) = device_id {
-                if let Some(tx) = g.session_channels.remove(&dev) {
+                if let Some(tx) = g.approval_channels.remove(&dev) {
                     let _ = tx.send(Message::PairRejected {
                         reason: "rejected by the server user".into(),
                     });

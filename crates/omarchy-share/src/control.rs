@@ -28,6 +28,8 @@ pub enum Message {
         device_id: String,
         device_name: String,
         fingerprint: String,
+        #[serde(default)]
+        engine_fp: Option<String>,
     },
     /// Server → client, when the device is trusted.
     Welcome {
@@ -35,6 +37,8 @@ pub enum Message {
         server_id: String,
         server_name: String,
         fingerprint: String,
+        #[serde(default)]
+        engine_fp: Option<String>,
     },
     /// Server → client, when the device is not trusted yet: a pairing
     /// request has been registered and awaits human approval.
@@ -46,6 +50,8 @@ pub enum Message {
         server_id: String,
         server_name: String,
         fingerprint: String,
+        #[serde(default)]
+        engine_fp: Option<String>,
     },
     /// Server → client, human rejected.
     PairRejected {
@@ -67,6 +73,8 @@ pub struct PendingPair {
     pub device_id: String,
     pub device_name: String,
     pub fingerprint: String,
+    /// Peer's deskflow engine certificate fingerprint line (v2:sha256:…).
+    pub engine_fp: Option<String>,
     pub addr: String,
     pub requested_at: Instant,
 }
@@ -109,13 +117,19 @@ impl PairingStore {
 
     /// Evaluate a Hello from a connecting device.
     pub fn on_hello(&mut self, hello: &Message, addr: &str) -> HelloDecision {
-        let (device_id, device_name, fingerprint) = match hello {
+        let (device_id, device_name, fingerprint, engine_fp) = match hello {
             Message::Hello {
                 device_id,
                 device_name,
                 fingerprint,
+                engine_fp,
                 ..
-            } => (device_id.clone(), device_name.clone(), fingerprint.clone()),
+            } => (
+                device_id.clone(),
+                device_name.clone(),
+                fingerprint.clone(),
+                engine_fp.clone(),
+            ),
             _ => return HelloDecision::FingerprintMismatch,
         };
 
@@ -132,6 +146,7 @@ impl PairingStore {
             device_id,
             device_name,
             fingerprint,
+            engine_fp,
             addr: addr.to_string(),
             requested_at: Instant::now(),
         };
@@ -196,6 +211,11 @@ impl PairingStore {
         Ok(())
     }
 
+    /// Engine fingerprint of the pending pair (for deskflow trust seeding).
+    pub fn pending_engine_fp(&self, pair_id: &str) -> Option<String> {
+        self.pending.get(pair_id).and_then(|p| p.engine_fp.clone())
+    }
+
     /// Server-side: resolve pair id → device id (to notify the right session).
     pub fn device_id_for_pair(&self, pair_id: &str) -> Option<&str> {
         self.pending.get(pair_id).map(|p| p.device_id.as_str())
@@ -243,6 +263,7 @@ mod tests {
             device_id: id.into(),
             device_name: "omarchy-b".into(),
             fingerprint: "f".repeat(64),
+            engine_fp: Some("v2:sha256:ab".into()),
         }
     }
 
@@ -264,6 +285,27 @@ mod tests {
             }
             other => panic!("expected pending, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pending_captures_engine_fp_for_seeding() {
+        let mut store = PairingStore::new(&config_with(vec![]), Duration::from_secs(60));
+        let hello = Message::Hello {
+            protocol_version: CONTROL_PROTOCOL_VERSION,
+            device_id: "dev-1".into(),
+            device_name: "omarchy-b".into(),
+            fingerprint: "f".repeat(64),
+            engine_fp: Some("v2:sha256:abcdef".into()),
+        };
+        let decision = store.on_hello(&hello, "10.0.0.4");
+        let pair_id = match decision {
+            HelloDecision::Pending { pair_id } => pair_id,
+            _ => panic!("expected pending"),
+        };
+        assert_eq!(
+            store.pending_engine_fp(&pair_id).as_deref(),
+            Some("v2:sha256:abcdef")
+        );
     }
 
     #[test]
@@ -350,11 +392,13 @@ mod tests {
                 server_id: "srv".into(),
                 server_name: "omarchy-a".into(),
                 fingerprint: "f".repeat(64),
+                engine_fp: None,
             },
             Message::PairApproved {
                 server_id: "srv".into(),
                 server_name: "omarchy-a".into(),
                 fingerprint: "f".repeat(64),
+                engine_fp: None,
             },
             Message::Clipboard { text: "你好 world".into() },
         ] {

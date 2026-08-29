@@ -163,7 +163,13 @@ pub fn run(config: Option<&Config>, engine_json: Option<&str>) -> DoctorReport {
         Role::Client => {
             let p = portal_backend_file();
             if p.is_some() {
-                checks.push(Check::ok("portal-remote-desktop", "omarchy-share portal backend present"));
+                let owned = portal_backend_running();
+                let msg = if owned {
+                    "omarchy-share portal backend present and running"
+                } else {
+                    "omarchy-share portal backend present but D-Bus name not owned (is the daemon running?)"
+                };
+                checks.push(Check::ok("portal-remote-desktop", msg));
             } else {
                 checks.push(Check::warn(
                     "portal-remote-desktop",
@@ -337,6 +343,24 @@ fn portal_backend_file() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Is our portal backend's D-Bus name currently owned by a process?
+fn portal_backend_running() -> bool {
+    run_cmd(&[
+        "busctl",
+        "--user",
+        "--no-pager",
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        "s",
+        "org.freedesktop.impl.portal.desktop.omarchy-share",
+    ])
+    .map(|s| s.contains("true"))
+    .unwrap_or(false)
 }
 
 fn engine_running(engine_json: Option<&str>) -> Option<bool> {
