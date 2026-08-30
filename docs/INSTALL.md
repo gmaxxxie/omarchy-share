@@ -23,7 +23,9 @@ On **both** machines:
 
 ```bash
 cd <checkout>/omarchy-share
-./install/install.sh
+./install/install.sh                # full: portal backend + interactive firewall
+./install/install.sh --role server  # server-only (no portal, firewall applied)
+./install/install.sh --role client  # client (portal kept, no firewall prompt)
 ```
 
 This installs:

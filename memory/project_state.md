@@ -31,19 +31,37 @@ generated deskflow files isolated under `.../deskflow/`; control channel
 TCP 24881 (P2); engine 24800; avahi `_omarchy-share._tcp` (P2).
 
 ### Remaining before release
-1. **2-machine physical acceptance** (spec §18 checklist): real barrier
-   crossing -> cursor move (the one hardware-dependent gap), clipboard
-   timing on real hosts, reboot persistence, unpaired-device rejection
-   live, TLS check_peers=true live mutual accept (seeding approval-path
-   verified at unit level + Welcome-path live)
+1. **PHYSICAL acceptance: 2-machine barrier crossing** — pairing + engine
+   link + clipboard DONE 2026-08-30 (control TLS accepted, deskflow 24800
+   ESTAB stable, clipboard sync live). Both machines doctor READY after
+   redeploying fixed build to thinkpadx12 (.84, new bundle incl. pairing
+   fingerprint fix, doctor false-positive fix, READY verdict) and opening
+   ufw allow-lan on both. ONLY remaining: physically move mouse off server
+   right edge -> cursor moves on the client, and cross-machine copy/paste.
 2. Optional polish: impl-portal `Session.Close`, visual refresh of the bar
    widget states, packaging (PKGBUILD) if distributing publicly
+3. **Bar widget fixed 2026-08-29**: missing `import Quickshell.Io` made
+   io.omarchy.share fail to load (icon missing); also swapped emoji `\u{1F5AE}`
+   -> `\uf11c` (fa-keyboard). Needed qmlcache clear + `omarchy restart shell`.
+4. **Binaries + service installed 2026-08-29 23:42** (install.sh steps 2-6):
+   release build + `~/.local/bin/omarchy-share(-shared|-portal|-gui)`,
+   portal .portal file, omarchy-share.service enabled (graphical-session),
+   desktop entry (no themed Icon — hicolor lacks input-keyboard).
+   Verified: daemon running, GUI launches (systemd-run + `hyprctl clients`),
+   bar widget polls clean (journal 0 Process-failures), click opens GUI.
+   Expected state: Role=client, `Engine: failed — needs a paired server`
+   (retries every 16s) until 2-machine pairing exists.
+5. **2026-08-29 late**: began `--role server` install on this box (portal
+   backend removed, as server never injects). Note: binaries now 7.6MB
+   total (profile.release strip+lto+abort). PKGBUILD still deferred.
 
 ### Bar widget / GUI notes
 - Plugin id io.omarchy.share (bar-widget), lives in
   extensions/omarchy-share-bar; app = gui/omarchy-share-gui.py (GTK4/Adwaita).
   GUI reads OMARCHY_SHARE_SOCK override (handy for testing against isolated
   daemons).
+- Setup/pairing/runbook lives in docs/OPERATIONS.md (two-machine flow,
+  firewall, troubleshooting; written 2026-08-29 in Chinese).
 
 ### Earlier gotchas (still valid)
 - `pkill -f omarchy-shared` matches the invoking shell itself — use exact pids/pid files.

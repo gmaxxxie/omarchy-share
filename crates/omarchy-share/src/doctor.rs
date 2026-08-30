@@ -70,11 +70,11 @@ impl DoctorReport {
     pub fn compute_overall(checks: &[Check]) -> Overall {
         if checks.iter().any(|c| c.status == CheckStatus::Fail) {
             Overall::Blocked
-        } else if checks.iter().any(|c| c.status == CheckStatus::Warn)
-            || checks.iter().any(|c| c.status == CheckStatus::Info)
-        {
+        } else if checks.iter().any(|c| c.status == CheckStatus::Warn) {
             Overall::Degraded
         } else {
+            // Info items are informational only (e.g. "clipboard enabled",
+            // "engine running") and must not keep a healthy box at DEGRADED.
             Overall::Ready
         }
     }
@@ -134,12 +134,14 @@ pub fn run(config: Option<&Config>, engine_json: Option<&str>) -> DoctorReport {
         cfg.service.ctrl_port,
         "control channel",
         None,
+        engine_json.is_some(),
     ));
     checks.push(check_port_free(
         "port-deskflow",
         cfg.deskflow.port,
         "deskflow engine",
         engine_running(engine_json),
+        engine_json.is_some(),
     ));
 
     // --- firewall ---------------------------------------------------------
@@ -265,9 +267,19 @@ fn check_avahi() -> Check {
     }
 }
 
-fn check_port_free(name: &str, port: u16, what: &str, engine_running: Option<bool>) -> Check {
+fn check_port_free(
+    name: &str,
+    port: u16,
+    what: &str,
+    engine_running: Option<bool>,
+    daemon_running: bool,
+) -> Check {
     if engine_running == Some(true) && name == "port-deskflow" {
         return Check::info(name, format!("deskflow {port}: engine running (port in use by design)"));
+    }
+    if daemon_running && name == "port-ctrl" {
+        // Our own daemon holds the control listener — a bind test would be a false positive.
+        return Check::ok(name, format!("{what} {port}: held by the running daemon (OK)"));
     }
     match TcpListener::bind(("0.0.0.0", port)) {
         Ok(_) => Check::ok(name, format!("{what} port {port} free")),
@@ -437,10 +449,11 @@ mod tests {
             DoctorReport::compute_overall(&[ok(CheckStatus::Ok), ok(CheckStatus::Fail)]),
             Overall::Blocked
         );
-        // Info alone counts as degraded (non-pristine) per design
+        // Info items are informational and must not degrade an otherwise
+        // healthy box (clipboard enabled / engine running are always present).
         assert_eq!(
             DoctorReport::compute_overall(&[ok(CheckStatus::Info)]),
-            Overall::Degraded
+            Overall::Ready
         );
     }
 

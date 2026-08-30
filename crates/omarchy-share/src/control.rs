@@ -180,11 +180,19 @@ impl PairingStore {
     }
 
     /// Approve a pairing request: promote to trusted and persist.
-    pub fn approve(&mut self, pair_id: &str, cfg: &mut Config, my_name: &str) -> Result<TrustedDevice> {
+    pub fn approve(
+        &mut self,
+        pair_id: &str,
+        cfg: &mut Config,
+        my_name: &str,
+    ) -> Result<(TrustedDevice, Option<String>)> {
         let pending = self
             .pending
             .remove(pair_id)
             .ok_or_else(|| Error::NotFound(format!("no pending pairing {pair_id}")))?;
+        // Capture the peer's engine fingerprint before the pending entry is gone:
+        // deskflow TLS seeding (trusted-clients) depends on it.
+        let engine_fp = pending.engine_fp.clone();
         self.pair_by_device.remove(&pending.device_id);
         let device = TrustedDevice {
             id: pending.device_id.clone(),
@@ -198,7 +206,7 @@ impl PairingStore {
         cfg.upsert_trusted(device.clone())?;
         self.server_trusted = cfg.trusted_devices.clone();
         let _ = my_name;
-        Ok(device)
+        Ok((device, engine_fp))
     }
 
     /// Reject a pairing request.
@@ -344,9 +352,12 @@ mod tests {
             HelloDecision::Pending { pair_id } => pair_id,
             _ => panic!("expected pending"),
         };
-        let device = store.approve(&pair_id, &mut cfg, "omarchy-a").unwrap();
+        let (device, engine_fp) = store.approve(&pair_id, &mut cfg, "omarchy-a").unwrap();
         assert_eq!(device.id, "dev-1");
         assert_eq!(device.last_addr.as_deref(), Some("192.168.1.30"));
+        // Regression: the peer's engine fingerprint must survive approve() so the
+        // server can seed deskflow trusted-clients (was lost with the pending).
+        assert_eq!(engine_fp.as_deref(), Some("v2:sha256:ab"));
         assert_eq!(cfg.trusted_devices.len(), 1);
         assert!(store.pending_list().is_empty());
         // now trusted on next connect

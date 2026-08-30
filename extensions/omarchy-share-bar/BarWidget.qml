@@ -9,6 +9,7 @@
 //   - active (urgent tint): daemon up but the engine is down
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import qs.Ui
 
 BarWidget {
@@ -30,7 +31,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\u{1F5AE}" // keyboard + mouse
+    text: "\uf11c" // fa-keyboard, same icon font as the rest of the bar
     horizontalMargin: 7.5
     dimmed: !root.daemonUp
     active: root.daemonUp && !root.engineUp

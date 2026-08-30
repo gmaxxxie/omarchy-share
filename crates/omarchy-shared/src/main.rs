@@ -1153,7 +1153,7 @@ fn handle_pair_approve(id: u64, req: &Request, engine: &EngineHandle, shared: &A
     };
     let mut g = shared.lock().unwrap();
     let my_name = cfg.identity.name.clone();
-    let device = match g.pairing.approve(pair_id, &mut cfg, &my_name) {
+    let (device, pending_engine_fp) = match g.pairing.approve(pair_id, &mut cfg, &my_name) {
         Ok(d) => d,
         Err(e) => return Response::err(id, e.to_string()),
     };
@@ -1164,7 +1164,7 @@ fn handle_pair_approve(id: u64, req: &Request, engine: &EngineHandle, shared: &A
     );
     // Seed our trusted-clients with the peer's engine fingerprint so
     // deskflow TLS (check_peers) accepts it, then regenerate the layout.
-    if let Some(line) = g.pairing.pending_engine_fp(pair_id) {
+    if let Some(line) = pending_engine_fp {
         let db = paths::deskflow_dir().join("tls").join("trusted-clients");
         match omarchy_share::deskflow::seed_fingerprint(&db, &line) {
             Ok(()) => tracing::debug!("seeded trusted-clients"),
