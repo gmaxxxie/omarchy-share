@@ -15,3 +15,5 @@ build/
 
 # generated deskflow runtime files (never committed)
 deskflow/
+# 本地操作记忆(含局域网IP/设备ID,不发布)
+memory/
