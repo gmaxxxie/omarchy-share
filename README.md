@@ -4,9 +4,17 @@ Share one keyboard, one mouse and a bidirectional clipboard between Omarchy
 computers on the same local network — a software KVM, powered by
 [Deskflow](https://deskflow.org) under an Omarchy-native control plane.
 
-> **Status: Phase 1–2 complete (research + architecture). Implementation starts
-> with P1.** See [docs/RESEARCH.md](docs/RESEARCH.md),
-> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PLAN.md](docs/PLAN.md).
+> **Status (2026-08-30): experimental · two-machine verified** — TLS control
+> channel, bidirectional clipboard, and the Deskflow engine link are all up and
+> validated on two real machines (server + client, `doctor` READY on both).
+> **Known upstream blocker**: Deskflow fails to cross the barrier on a scaled
+> Hyprland (scale 1.25 / 1.6 / 2) — upstream
+> [deskflow PR #10079](https://github.com/deskflow/deskflow/pull/10079) is not
+> merged; the server needs a Deskflow build carrying that patch (build /
+> troubleshooting in [docs/OPERATIONS.md](docs/OPERATIONS.md)).
+> **Looking for maintainers & testers** — join the
+> [Discussions](https://github.com/gmaxxxie/omarchy-share/discussions) to finish
+> the two-machine acceptance, packaging, and a GUI pairing dialog.
 
 ## Highlights
 
@@ -47,6 +55,22 @@ cargo test    # 33 unit tests
 - [Architecture](docs/ARCHITECTURE.md) — components/state/security/flow
 - [Similar solutions](docs/REFERENCES.md) — borrow analysis
 - [Plan](docs/PLAN.md) — phased roadmap with the P4 risk spike
+
+## Known limitation
+
+### Deskflow can't cross the barrier on scaled Hyprland (upstream, unmerged)
+
+On Hyprland with a monitor scale of 1.25 / 1.6 / 2, Deskflow's InputCapture
+barriers use **logical** pixels while the libei device shape reports
+**physical** pixels, so an edge activation is immediately released and the
+pointer never leaves the screen (cursor/keyboard can even get stuck in the
+capture loop). Tracked upstream in
+[deskflow PR #10079](https://github.com/deskflow/deskflow/pull/10079).
+
+**Workaround (server side):** build Deskflow with PR #10079 applied and put
+`deskflow-core` on the server's PATH ahead of the packaged one (see
+`docs/OPERATIONS.md` → Troubleshooting). Scale 1.0 avoids the mismatch but can
+trigger the stuck-capture state — not recommended.
 
 ## License
 
